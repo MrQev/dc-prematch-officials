@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DC – Prematch Officials
 // @namespace    dkode.dc.referee
-// @version      3.11.1
+// @version      3.11.2
 // @description  Sloupec "Referee available" se jménem rozhodčího z Google tabulky (klik = otevře Lineups a doplní rozhodčího), Check v DC → Hotovo = TRUE, klik na pitchera = doplní nadhazovače do soupisky (baseball), Lineups → automatické hledání rozhodčích podle sportu, "Check all" a "Bez rozhodčích" u soutěží, štítky Scan / Ruční skript podle listu Soutěže
 // @match        https://dc.livesport.eu/data/data-checking/prematch-officials*
 // @match        https://dc.livesport.eu/data/data-checking/prematch-resources*
@@ -1340,6 +1340,7 @@
     'EHL (Norway)',
     'Canadian Premier League (Canada)',
     'ACB (Spain)',
+    'LMP (Mexico)',
   ];
   const NO_REF_BADGE_CLASS = 'dc-ref-no-referees-badge';
   // Odznak stejného významu z coach scriptu – když ho tam už ten script dal, druhý nepřidáváme.
