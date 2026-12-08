@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         DC – Prematch Officials
 // @namespace    dkode.dc.referee
-// @version      3.11.3
+// @version      3.13.1
 // @description  Sloupec "Referee available" se jménem rozhodčího z Google tabulky (klik = otevře Lineups a doplní rozhodčího), Check v DC → Hotovo = TRUE, klik na pitchera = doplní nadhazovače do soupisky (baseball), Lineups → automatické hledání rozhodčích podle sportu, "Check all" a "Bez rozhodčích" u soutěží, štítky Scan / Ruční skript podle listu Soutěže
 // @match        https://dc.livesport.eu/data/data-checking/prematch-officials*
 // @match        https://dc.livesport.eu/data/data-checking/prematch-resources*
@@ -155,7 +155,8 @@
   const COMP_ID_COLUMN = 'DC template ID';
   const COMP_SCAN_COLUMN = 'Scan';
   const COMP_MANUAL_COLUMN = 'Ruční skript';
-  let compMap = new Map();       // tournament template ID -> { scan, manual }
+  const COMP_NOREF_COLUMN = 'Bez rozhodčích';   // když hlavičku nenajde, vezme sloupec E
+  let compMap = new Map();       // tournament template ID -> { scan, manual, noRef }
 
   // --- nastavení přes menu Tampermonkey -------------------------------------
   const getSheetUrl = () => GM_getValue('sheetUrl', DEFAULT_SHEET_URL);
@@ -177,6 +178,43 @@
     if (url !== null) { GM_setValue('pitcherSheetUrl', url.trim()); loadPitchers(); loadCompetitions(); }
   }
   GM_registerMenuCommand('Nastavit list s pitchery', askPitcherSheetUrl);
+
+  // Přepínač: automatické přidávání rozhodčích při ručním otevření Lineups (uloží se natrvalo)
+  const isAutoRefOn = () => GM_getValue('autoRefereesOnLineups', true) !== false;
+  function toggleAutoRef() {
+    GM_setValue('autoRefereesOnLineups', !isAutoRefOn());
+    renderAutoToggle();
+  }
+
+  // Plovoucí přepínač vpravo nahoře: úplně nahoře stránky 64 px, při scrollu se plynule
+  // posune až na 16 px (jede s obsahem, dokud nedojede k horní hraně).
+  const TOGGLE_TOP_AT_PAGE_TOP = 64;
+  const TOGGLE_TOP_SCROLLED = 16;
+  function positionAutoToggle() {
+    const btn = document.getElementById('dc-ref-auto-toggle');
+    if (!btn) return;
+    const y = window.scrollY || document.documentElement.scrollTop || 0;
+    btn.style.top = Math.max(TOGGLE_TOP_SCROLLED, TOGGLE_TOP_AT_PAGE_TOP - y) + 'px';
+  }
+  window.addEventListener('scroll', positionAutoToggle, { passive: true });
+
+  function renderAutoToggle() {
+    let btn = document.getElementById('dc-ref-auto-toggle');
+    if (!btn) {
+      btn = document.createElement('div');
+      btn.id = 'dc-ref-auto-toggle';
+      btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); toggleAutoRef(); });
+      document.body.appendChild(btn);
+      positionAutoToggle();
+    }
+    const auto = isAutoRefOn();
+    btn.className = auto ? 'on' : 'off';
+    btn.textContent = `Rozhodčí v Lineups: ${auto ? 'ON' : 'OFF'}`;
+    btn.title = auto
+      ? 'Při otevření Lineups se automaticky přidají řádky rozhodčích. Kliknutím vypneš.'
+      : 'Automatické přidávání rozhodčích při otevření Lineups je vypnuté (klik na jméno rozhodčího funguje dál). Kliknutím zapneš.';
+  }
+  GM_registerMenuCommand('Zapnout / vypnout rozhodčí při otevření Lineups', toggleAutoRef);
   GM_registerMenuCommand('Znovu načíst tabulku', () => { loadSheet(); loadPitchers(); loadCompetitions(); });
 
   const getWebAppUrl = () => GM_getValue('webAppUrl', '');
@@ -361,14 +399,17 @@
           console.log('[DC Officials]', `v listu Soutěže chybí sloupce "${COMP_ID_COLUMN}", "${COMP_SCAN_COLUMN}" nebo "${COMP_MANUAL_COLUMN}"`);
           return;
         }
+        let noRefIdx = resolveColumn(rows[headerRow], COMP_NOREF_COLUMN, []);
+        if (noRefIdx < 0) noRefIdx = 4;   // sloupec E
         const map = new Map();
         for (const r of rows.slice(headerRow + 1)) {
           const id = String(r[idIdx] || '').replace(/\D/g, '');
-          if (id) map.set(id, { scan: isYes(r[scanIdx]), manual: isYes(r[manIdx]) });
+          if (id) map.set(id, { scan: isYes(r[scanIdx]), manual: isYes(r[manIdx]), noRef: isYes(r[noRefIdx]) });
         }
         compMap = map;
         console.log('[DC Officials]', `list Soutěže: ${map.size} soutěží`);
         annotateCompetitionModes();
+        annotateNoRefereeTournaments();
       },
       onerror: () => console.log('[DC Officials]', 'chyba sítě při načítání listu Soutěže'),
     });
@@ -387,6 +428,14 @@
     td.${COL_CLASS} .ref-sending { margin-left: 4px; }
     td.${COL_CLASS} .ref-fail { color: #dc3545; margin-left: 4px; }
     th.${COL_CLASS} .ref-err { color: #dc3545; margin-left: 4px; }
+    #dc-ref-auto-toggle {
+      position: fixed; right: 16px; top: 64px; z-index: 9999;   /* top se mění při scrollu – viz TOGGLE_TOP_* */
+      padding: 4px 10px; border: 1px solid currentColor; border-radius: 4px; background: #fff;
+      font-size: 12px; font-weight: bold; cursor: pointer; user-select: none; white-space: nowrap;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.15); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    }
+    #dc-ref-auto-toggle.on  { color: #28a745; }
+    #dc-ref-auto-toggle.off { color: #999; }
     th.${PITCH_COL_CLASS} { white-space: nowrap; }
     td.${PITCH_COL_CLASS} { text-align: left; white-space: nowrap; }
     th.${PITCH_COL_CLASS} .ref-reload { cursor: pointer; margin-left: 4px; }
@@ -414,6 +463,7 @@
     tr.dc-mode-skip-row { opacity: 0.55; }
   `;
   document.head.appendChild(style);
+  renderAutoToggle();
 
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
@@ -1277,7 +1327,9 @@
     // snímek soupisek, které jsou vidět PŘED tím, než DC na klik zareaguje
     const formationsBefore = new Set(visibleFormations());
     if (action && action.type === 'pitchers') openPitcherFill(icon, action, formationsBefore);
-    else openRefereeSearch(icon, (action && action.names) || [], formationsBefore);
+    else if (action && action.type === 'referees') openRefereeSearch(icon, action.names || [], formationsBefore);
+    else if (isAutoRefOn()) openRefereeSearch(icon, [], formationsBefore);
+    else { currentRun++; log('auto referees on Lineups are OFF – nothing added'); }   // ukončí i případný předchozí běh
   }, true);
 
   // Klik na jméno rozhodčího ve sloupci → otevřít Lineups toho zápasu a doplnit
@@ -1308,51 +1360,19 @@
 
 
   // ===========================================================================
-  // "BEZ ROZHODČÍCH" – odznak u soutěží, které nemají použitelný zdroj rozhodčích
-  // (převzato z "DC Prematch Officials — Open Lineups, set formation & auto-fill coaches" 5.9.1)
-  // Názvy = tournament_template přesně tak, jak je v breadcrumbu, např. "Thai League 1 (Thailand)".
+  // "BEZ ROZHODČÍCH" – odznak u soutěží, které mají v listu Soutěže ve sloupci
+  // "Bez rozhodčích" (E) hodnotu "ano". Páruje se přes DC template ID (#51 → 51).
   // ===========================================================================
-  const NO_REFEREE_TOURNAMENTS = [
-    'Thai League 1 (Thailand)',
-    'Betway Premiership (South Africa)',
-    'Super League (Malaysia)',
-    'Premier League (Singapore)',
-    'Super League (Indonesia)',
-    'KBO (South Korea)',
-    'K League 1 (South Korea)',
-    'K League 2 (South Korea)',
-    'LMB (Mexico)',
-    'League One (China)',
-    'League Two (China)',
-    'Super League (China)',
-    'Saudi Professional League (Saudi Arabia)',
-    'NPB (Japan)',
-    'J1 League (Japan)',
-    'J2 League (Japan)',
-    'Liiga (Finland)',
-    'DEL (Germany)',
-    'SHL (Sweden)',
-    'Extraliga (Czech Republic)',
-    'National League (Switzerland)',
-    'KHL (Russia)',
-    'ISL (India)',
-    'AFC Challenge League (Asia)',
-    'EHL (Norway)',
-    'Canadian Premier League (Canada)',
-    'ACB (Spain)',
-    'LMP (Mexico)',
-    'LVBP (Venezuela)',
-  ];
   const NO_REF_BADGE_CLASS = 'dc-ref-no-referees-badge';
   // Odznak stejného významu z coach scriptu – když ho tam už ten script dal, druhý nepřidáváme.
   const FOREIGN_NO_REF_BADGE_CLASS = 'dc-no-referees-badge';
-  const NO_REF_SET = new Set(NO_REFEREE_TOURNAMENTS.map((n) => n.toLowerCase()));
 
   function annotateNoRefereeTournaments() {
     document.querySelectorAll('tr.group-label [id$="_path_rh_tournament_template_0"] a').forEach((link) => {
       const pathContainer = link.closest('span[id$="_path_rh_tournament_template_0"]')?.parentElement;
       if (!pathContainer) return;
-      const wanted = NO_REF_SET.has(link.textContent.trim().toLowerCase())
+      const id = (link.getAttribute('title') || '').replace(/\D/g, '');
+      const wanted = !!compMap.get(id)?.noRef
         && !pathContainer.querySelector(`:scope > .${FOREIGN_NO_REF_BADGE_CLASS}`);
 
       // hledá se v celém breadcrumbu, ne jen vedle kotvy (jinak se odznaky skriptů množí)
@@ -1391,8 +1411,9 @@
 
       const id = (tplLink.getAttribute('title') || '').replace(/\D/g, '');
       const mode = compMap.get(id);
-      const skip = !!mode && !mode.scan && !mode.manual;
-      const key = mode ? `${mode.scan}|${mode.manual}` : '';
+      // Neřešit = v listu je, ale nemá "ano" nikde (ani Scan, Ruční skript, ani Bez rozhodčích)
+      const skip = !!mode && !mode.scan && !mode.manual && !mode.noRef;
+      const key = mode ? `${mode.scan}|${mode.manual}|${skip}` : '';
 
       // štítky
       const boxes = Array.from(pathContainer.querySelectorAll(':scope > .dc-mode-badges'));
